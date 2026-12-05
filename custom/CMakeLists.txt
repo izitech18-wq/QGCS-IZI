@@ -37,6 +37,7 @@ set(COMPANY_UI_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/TacticalMapView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/SystemDiagnosticsView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraView.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/CameraVideoState.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionPlannerView.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/MissionHealth.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/ui/Placeholders.qml
@@ -150,6 +151,13 @@ set(CUSTOM_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyNetworkSettings.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyPayloadInterface.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyPayloadInterface.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsySdkSession.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyPayloadAdapter.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GremsyPayloadAdapter.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OfflineGremsySdkSession.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/OfflineGremsySdkSession.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PayloadVideoStream.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PayloadVideoStream.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyFlightLogManager.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CompanyFlightLogManager.h
 )
@@ -192,8 +200,27 @@ else()
     )
 endif()
 
+# ----------------------------------------------------------------------------
+# Gremsy Payload SDK Integration
+# ----------------------------------------------------------------------------
+
+option(IZI_ENABLE_GREMSY "Enable Gremsy Payload SDK" OFF)
+
+set(IZI_GREMSY_SDK_DIR
+    "${CMAKE_SOURCE_DIR}/../PayloadSdk"
+    CACHE PATH "Path to Gremsy Payload SDK"
+)
+
+set(IZI_CUSTOM_LIBRARIES CompanyUIModule)
+
+if(IZI_ENABLE_GREMSY)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/GremsyPayloadSdk.cmake)
+    # Keep the vendor MAVLink headers and model macros out of QGC translation units.
+    list(APPEND IZI_CUSTOM_LIBRARIES "$<LINK_ONLY:GremsyPayloadSDK>")
+endif()
+
 set(CUSTOM_LIBRARIES
-    CompanyUIModule
+    ${IZI_CUSTOM_LIBRARIES}
     PARENT_SCOPE
 )
 

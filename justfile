@@ -104,7 +104,7 @@ check: lint test
 
 # Launch QGroundControl
 run:
-    "{{ app_path }}"
+    {{ if host_os == "macos" { "env -u DYLD_LIBRARY_PATH " } else { "" } }}"{{ app_path }}"
 
 # Build documentation
 docs:

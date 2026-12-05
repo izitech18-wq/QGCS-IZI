@@ -18,7 +18,15 @@ Item {
 
     signal swapRequested(string targetSubView)
 
-    readonly property bool _isRgbActive: QGroundControl.videoManager.decoding
+    CameraVideoState {
+        id: videoState
+        videoManager: QGroundControl.videoManager
+        mode: root.activeSensor === "IR" ? "IR_CAMERA" : "EO_CAMERA"
+        eoFrameSize: QGroundControl.videoManager.videoSize
+    }
+
+    readonly property bool _externalSources: videoState.externalSources
+    readonly property bool _isSensorActive: videoState.selectedActive
     readonly property bool _hasVehicle: CompanyTelemetry.hasVehicle
     readonly property real _heading: CompanyTelemetry.heading
 
@@ -97,10 +105,10 @@ Item {
                     Layout.preferredWidth: 6
                     Layout.preferredHeight: 6
                     radius: 3
-                    color: root._isRgbActive ? CompanyTheme.success : CompanyTheme.warning
+                    color: root._isSensorActive ? CompanyTheme.success : CompanyTheme.warning
 
                     SequentialAnimation on opacity {
-                        running: root._isRgbActive
+                        running: root._isSensorActive
                         loops: Animation.Infinite
                         NumberAnimation { from: 1.0; to: 0.3; duration: 800 }
                         NumberAnimation { from: 0.3; to: 1.0; duration: 800 }
@@ -139,6 +147,7 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 root.activeSensor = "RGB"
+                                if (root._externalSources) return
                                 var vs = QGroundControl.settingsManager.videoSettings
                                 var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
                                 if (net) net.selectedCameraFeed = "EO"
@@ -170,6 +179,7 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 root.activeSensor = "IR"
+                                if (root._externalSources) return
                                 var vs = QGroundControl.settingsManager.videoSettings
                                 var net = (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : null
                                 if (net) net.selectedCameraFeed = "IR"
@@ -273,7 +283,7 @@ Item {
             ColumnLayout {
                 anchors.centerIn: parent
                 spacing: 4
-                visible: !root._isRgbActive
+                visible: !root._isSensorActive
 
                 IconVector {
                     name: "video"
@@ -314,7 +324,7 @@ Item {
                     Text {
                         id: resText
                         anchors.centerIn: parent
-                        text: "1080P"
+                        text: videoState.resolutionText
                         color: CompanyTheme.textSecondary
                         font.pointSize: 6
                         font.family: CompanyTheme.fontMono
@@ -330,7 +340,7 @@ Item {
                     Text {
                         id: fpsText
                         anchors.centerIn: parent
-                        text: "60 FPS"
+                        text: videoState.fpsText
                         color: CompanyTheme.textSecondary
                         font.pointSize: 6
                         font.family: CompanyTheme.fontMono

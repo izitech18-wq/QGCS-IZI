@@ -30,7 +30,12 @@ class VideoManager : public QObject
     Q_PROPERTY(bool     autoStreamConfigured    READ autoStreamConfigured                       NOTIFY autoStreamConfiguredChanged)
     Q_PROPERTY(bool     decoding                READ decoding                                   NOTIFY decodingChanged)
     Q_PROPERTY(bool     fullScreen              READ fullScreen             WRITE setfullScreen NOTIFY fullScreenChanged)
-    Q_PROPERTY(bool     hasThermal              READ hasThermal                                 NOTIFY decodingChanged)
+    Q_PROPERTY(bool hasThermal READ hasThermal NOTIFY hasThermalChanged)
+    Q_PROPERTY(bool thermalDecoding READ thermalDecoding NOTIFY thermalDecodingChanged)
+    Q_PROPERTY(bool thermalStreaming READ thermalStreaming NOTIFY thermalStreamingChanged)
+    Q_PROPERTY(bool hasExternalVideoSources READ hasExternalVideoSources NOTIFY autoStreamConfiguredChanged)
+    Q_PROPERTY(QString externalPrimaryVideoUri READ externalPrimaryVideoUri NOTIFY autoStreamConfiguredChanged)
+    Q_PROPERTY(QString externalThermalVideoUri READ externalThermalVideoUri NOTIFY autoStreamConfiguredChanged)
     Q_PROPERTY(bool     hasVideo                READ hasVideo                                   NOTIFY hasVideoChanged)
     Q_PROPERTY(bool     isStreamSource          READ isStreamSource                             NOTIFY isStreamSourceChanged)
     Q_PROPERTY(bool     isUvc                   READ isUvc                                      NOTIFY isUvcChanged)
@@ -45,6 +50,7 @@ class VideoManager : public QObject
     Q_PROPERTY(QString  uvcVideoSourceID        READ uvcVideoSourceID                           NOTIFY uvcVideoSourceIDChanged)
 
     friend class VideoManagerInitTest;
+    friend class VideoManagerExternalSourcesTest;
 
 public:
     explicit VideoManager(QObject *parent = nullptr);
@@ -66,6 +72,10 @@ public:
     bool decoding() const { return _decoding; }
     bool fullScreen() const { return _fullScreen; }
     bool hasThermal() const;
+
+    bool thermalDecoding() const { return _thermalDecoding; }
+
+    bool thermalStreaming() const { return _thermalStreaming; }
     bool hasVideo() const;
     bool isStreamSource() const;
     bool isUvc() const;
@@ -80,10 +90,23 @@ public:
     QString uvcVideoSourceID() const { return _uvcVideoSourceID; }
     void setfullScreen(bool on);
 
+    /// Claims both receiver slots for the application lifetime, including unavailable (empty) sources.
+    /// Sources remain independent of vehicle camera discovery and persistent video URL settings.
+    void setExternalVideoSources(const QString& primaryUri, const QString& thermalUri);
+
+    bool hasExternalVideoSources() const { return _externalVideoSources; }
+
+    QString externalPrimaryVideoUri() const { return _externalPrimaryUri; }
+
+    QString externalThermalVideoUri() const { return _externalThermalUri; }
+
 signals:
     void aspectRatioChanged();
     void autoStreamConfiguredChanged();
     void decodingChanged();
+    void hasThermalChanged();
+    void thermalDecodingChanged();
+    void thermalStreamingChanged();
     void fullScreenChanged();
     void hasVideoChanged();
     void imageFileChanged(const QString &filename);
@@ -115,6 +138,8 @@ private:
     void _onBackendInitComplete(bool success);
     void _createVideoReceivers();
     void _initVideoReceiver(VideoReceiver *receiver, QQuickWindow *window);
+    void _connectReceiverSignals(VideoReceiver* receiver);
+    void _refreshExternalVideoSources();
     bool _updateAutoStream(VideoReceiver *receiver);
     bool _updateUVC(VideoReceiver *receiver);
     bool _updateSettings(VideoReceiver *receiver);
@@ -138,10 +163,17 @@ private:
     bool _initialized = false;
     bool _backendDisabledForTests = false;
     bool _fullScreen = false;
+    bool _externalVideoSources = false;
+    bool _externalVideoRunning = true;
+    bool _externalReceiversEnabled = false;
+    QString _externalPrimaryUri;
+    QString _externalThermalUri;
 
     QAtomicInteger<bool> _decoding = false;
     QAtomicInteger<bool> _recording = false;
     QAtomicInteger<bool> _streaming = false;
+    QAtomicInteger<bool> _thermalDecoding = false;
+    QAtomicInteger<bool> _thermalStreaming = false;
     QSize _videoSize;
     QString _imageFile;
     QString _uvcVideoSourceID;

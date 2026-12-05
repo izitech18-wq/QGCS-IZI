@@ -10,12 +10,22 @@ import Company.UI
 
 Item {
     id: root
+    objectName: "payloadCameraView"
 
     // Supported Modes: "RGB_ONLY", "THERMAL_ONLY", "SIDE_BY_SIDE", "PIP"
-    property string currentMode: "RGB_ONLY"
+    property alias currentMode: videoState.mode
     property bool showGimbalPad: false
     property bool hasMapPip: false
     property bool showHudOverlay: true
+
+    CameraVideoState {
+        id: videoState
+        videoManager: QGroundControl.videoManager
+        videoSettings: QGroundControl.settingsManager.videoSettings
+        networkSettings: root._netSettings
+        eoFrameSize: Qt.size(rgbVideoOutput.sourceRect.width, rgbVideoOutput.sourceRect.height)
+        irFrameSize: Qt.size(thermalVideoOutput.sourceRect.width, thermalVideoOutput.sourceRect.height)
+    }
 
     focus: true
     Component.onCompleted: root.forceActiveFocus()
@@ -85,6 +95,10 @@ Item {
     property bool isStreamStalled: false
 
     function reconnectStream() {
+        if (videoState.externalSources) {
+            streamPopup.open()
+            return
+        }
         toastText.text = qsTr("RECONNECTING VIDEO STREAM...")
         toastAnim.restart()
         QGroundControl.videoManager.stopVideo()
@@ -108,10 +122,10 @@ Item {
         onTriggered: {
             var vs = QGroundControl.settingsManager.videoSettings
             if (vs && vs.streamEnabled && vs.streamEnabled.rawValue) {
-                if (QGroundControl.videoManager.decoding) {
+                if (videoState.allDisplayedActive || !videoState.selectedConfigured) {
                     root.streamStallCounter = 0
                     root.isStreamStalled = false
-                } else if (QGroundControl.videoManager.hasVideo) {
+                } else {
                     root.streamStallCounter++
                     if (root.streamStallCounter >= 5) {
                         root.isStreamStalled = true
@@ -124,8 +138,13 @@ Item {
     readonly property bool _isNarrow: width < 1024 || ScreenTools.isMobile
     readonly property var _netSettings: (typeof CompanyNetworkSettings !== "undefined" && CompanyNetworkSettings) ? CompanyNetworkSettings : (typeof companyNetworkSettings !== "undefined" ? companyNetworkSettings : null)
 
-    readonly property bool _isRgbActive: QGroundControl.videoManager.decoding
-    readonly property bool _isThermalActive: QGroundControl.videoManager.hasThermal && QGroundControl.videoManager.decoding
+    readonly property bool _isRgbActive: videoState.eoActive
+    readonly property bool _isThermalActive: videoState.irActive
+
+    onCurrentModeChanged: {
+        streamStallCounter = 0
+        isStreamStalled = false
+    }
 
     // ------------------------------------------------------------------------
     // Authoritative Millisecond Video Timestamp (Synced to Drone GPS Epoch)
@@ -187,25 +206,8 @@ Item {
     // ------------------------------------------------------------------------
     // Video Stream Telemetry Helpers
     // ------------------------------------------------------------------------
-    readonly property string videoResolutionStr: {
-        var sz = QGroundControl.videoManager.videoSize;
-        if (sz && sz.width > 0 && sz.height > 0) {
-            return sz.width + "x" + sz.height;
-        }
-        var cam = CompanyTelemetry._activeCamera;
-        if (cam && cam.currentStreamInstance && cam.currentStreamInstance.resolution && cam.currentStreamInstance.resolution.width > 0) {
-            return cam.currentStreamInstance.resolution.width + "x" + cam.currentStreamInstance.resolution.height;
-        }
-        return (root._isRgbActive || root._isThermalActive) ? "1920x1080" : "--";
-    }
-
-    readonly property string streamFpsStr: {
-        var cam = CompanyTelemetry._activeCamera;
-        if (cam && cam.currentStreamInstance && cam.currentStreamInstance.framerate > 0) {
-            return Math.round(cam.currentStreamInstance.framerate) + " FPS";
-        }
-        return (root._isRgbActive || root._isThermalActive) ? "30 FPS" : "-- FPS";
-    }
+    readonly property string videoResolutionStr: videoState.resolutionText
+    readonly property string streamFpsStr: videoState.fpsText
 
     // ------------------------------------------------------------------------
     // Action Handlers
@@ -431,20 +433,26 @@ Item {
         // --------------------------------------------------------------------
         Rectangle {
             id: rgbFrame
+            objectName: "eoCameraFrame"
             color: CompanyTheme.bgApp
             clip: true
+            radius: videoState.eoInset ? CompanyTheme.radiusMd : 0
+            border.color: videoState.eoInset ? CompanyTheme.primary : "transparent"
+            border.width: videoState.eoInset ? 2 : 0
 
-            x: 0
-            y: 0
+            x: videoState.eoInset ? videoCanvas.width - width - CompanyTheme.spacingLg : 0
+            y: videoState.eoInset ? videoCanvas.height - height - 62 : 0
             width: {
                 if (root.currentMode === "SIDE_BY_SIDE") {
                     return Math.floor((videoCanvas.width - 1) / 2)
+                } else if (videoState.eoInset) {
+                    return 280
                 }
                 return videoCanvas.width
             }
-            height: videoCanvas.height
-            visible: root.currentMode !== "THERMAL_ONLY" && root.currentMode !== "THERMAL_CAMERA"
-            z: 1
+            height: videoState.eoInset ? 160 : videoCanvas.height
+            visible: videoState.showEo
+            z: videoState.eoInset ? 20 : 1
 
             // Persistent VideoOutput for RGB Primary Stream
             VideoOutput {
@@ -463,7 +471,7 @@ Item {
                 anchors.centerIn: parent
                 width: 28
                 height: 28
-                visible: root._isRgbActive
+                visible: root._isRgbActive && !videoState.eoInset
                 z: 15
 
                 // Top tick
@@ -530,6 +538,7 @@ Item {
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: {
+                            if (videoState.externalSources) return QGroundControl.videoManager.externalPrimaryVideoUri
                             var vs = QGroundControl.settingsManager.videoSettings
                             if (!vs) return ""
                             return (vs.videoSource.rawValue === "RTSP Video Stream")
@@ -568,6 +577,10 @@ Item {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
+                                if (videoState.externalSources) {
+                                    streamPopup.open()
+                                    return
+                                }
                                 var vs = QGroundControl.settingsManager.videoSettings
                                 if (vs) {
                                     if (!vs.streamEnabled.rawValue) vs.streamEnabled.rawValue = true
@@ -588,7 +601,7 @@ Item {
             Rectangle {
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
-                anchors.bottomMargin: 62 + osdBottomLeft.height + 6
+                anchors.bottomMargin: videoState.eoInset ? 6 : 62 + osdBottomLeft.height + 6
                 anchors.leftMargin: CompanyTheme.spacingMd
                 z: 10
                 height: 22
@@ -626,23 +639,24 @@ Item {
         // --------------------------------------------------------------------
         Rectangle {
             id: thermalFrame
+            objectName: "irCameraFrame"
             color: CompanyTheme.bgApp
             clip: true
 
-            radius: root.currentMode === "PIP" ? CompanyTheme.radiusMd : 0
-            border.color: root.currentMode === "PIP" ? CompanyTheme.primary : (root.currentMode === "SIDE_BY_SIDE" ? CompanyTheme.borderCard : "transparent")
-            border.width: root.currentMode === "PIP" ? 2 : (root.currentMode === "SIDE_BY_SIDE" ? 0 : 0)
+            radius: videoState.irInset ? CompanyTheme.radiusMd : 0
+            border.color: videoState.irInset ? CompanyTheme.primary : (root.currentMode === "SIDE_BY_SIDE" ? CompanyTheme.borderCard : "transparent")
+            border.width: videoState.irInset ? 2 : 0
 
             x: {
                 if (root.currentMode === "SIDE_BY_SIDE") {
                     return Math.floor((videoCanvas.width - 1) / 2) + 1
-                } else if (root.currentMode === "PIP") {
+                } else if (videoState.irInset) {
                     return videoCanvas.width - width - CompanyTheme.spacingLg
                 }
                 return 0
             }
             y: {
-                if (root.currentMode === "PIP") {
+                if (videoState.irInset) {
                     return videoCanvas.height - height - 62
                 }
                 return 0
@@ -650,19 +664,19 @@ Item {
             width: {
                 if (root.currentMode === "SIDE_BY_SIDE") {
                     return videoCanvas.width - rgbFrame.width - 1
-                } else if (root.currentMode === "PIP") {
+                } else if (videoState.irInset) {
                     return 280
                 }
                 return videoCanvas.width
             }
             height: {
-                if (root.currentMode === "PIP") {
+                if (videoState.irInset) {
                     return 160
                 }
                 return videoCanvas.height
             }
-            visible: root.currentMode === "THERMAL_ONLY" || root.currentMode === "THERMAL_CAMERA" || root.currentMode === "SIDE_BY_SIDE" || root.currentMode === "PIP"
-            z: root.currentMode === "PIP" ? 20 : 1
+            visible: videoState.showIr
+            z: videoState.irInset ? 20 : 1
 
             // Persistent VideoOutput for Thermal Video Stream
             VideoOutput {
@@ -679,9 +693,9 @@ Item {
             Item {
                 id: thermalReticle
                 anchors.centerIn: parent
-                width: root.currentMode === "PIP" ? 18 : 28
-                height: root.currentMode === "PIP" ? 18 : 28
-                visible: root._isThermalActive && root.currentMode !== "PIP"
+                width: videoState.irInset ? 18 : 28
+                height: videoState.irInset ? 18 : 28
+                visible: root._isThermalActive && !videoState.irInset
                 z: 15
 
                 // Top tick
@@ -719,13 +733,13 @@ Item {
 
                 ColumnLayout {
                     anchors.centerIn: parent
-                    spacing: root.currentMode === "PIP" ? 4 : CompanyTheme.spacingSm
+                    spacing: videoState.irInset ? 4 : CompanyTheme.spacingSm
                     width: Math.min(parent.width - 20, 340)
 
                     IconVector {
                         Layout.alignment: Qt.AlignHCenter
                         name: "video"
-                        size: root.currentMode === "PIP" ? 22 : 36
+                        size: videoState.irInset ? 22 : 36
                         color: CompanyTheme.textMuted
                     }
 
@@ -733,7 +747,7 @@ Item {
                         Layout.alignment: Qt.AlignHCenter
                         text: qsTr("THERMAL IR FEED")
                         color: CompanyTheme.textPrimary
-                        font.pointSize: root.currentMode === "PIP" ? CompanyTheme.fontSmall : CompanyTheme.fontH2
+                        font.pointSize: videoState.irInset ? CompanyTheme.fontSmall : CompanyTheme.fontH2
                         font.bold: true
                         font.letterSpacing: 0.8
                     }
@@ -742,7 +756,7 @@ Item {
                         Layout.alignment: Qt.AlignHCenter
                         text: qsTr("NO SECONDARY STREAM DETECTED")
                         color: CompanyTheme.textSecondary
-                        font.pointSize: root.currentMode === "PIP" ? CompanyTheme.fontTiny : CompanyTheme.fontSmall
+                        font.pointSize: videoState.irInset ? CompanyTheme.fontTiny : CompanyTheme.fontSmall
                         font.letterSpacing: 0.5
                     }
 
@@ -751,21 +765,22 @@ Item {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
-                        text: qsTr("Primary camera feed is active. Dual-sensor split requires an active secondary stream or URL swap.")
+                        text: videoState.irStreaming ? qsTr("IR stream connected. Waiting for decoded video.")
+                                                     : qsTr("Waiting for an independent IR stream.")
                         color: CompanyTheme.textMuted
                         font.pointSize: CompanyTheme.fontTiny
-                        visible: root.currentMode !== "PIP"
+                        visible: !videoState.irInset
                     }
 
                     Item {
                         Layout.preferredHeight: 4
-                        visible: root.currentMode !== "PIP"
+                        visible: !videoState.irInset
                     }
 
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
                         spacing: 8
-                        visible: root.currentMode !== "PIP"
+                        visible: !videoState.irInset
 
                         Rectangle {
                             id: fullRgbBtn
@@ -820,19 +835,19 @@ Item {
 
             // HUD Badge (Bottom-left in full/split modes, top-left inside PiP box)
             Rectangle {
-                anchors.bottom: root.currentMode === "PIP" ? undefined : parent.bottom
-                anchors.top: root.currentMode === "PIP" ? parent.top : undefined
+                anchors.bottom: videoState.irInset ? undefined : parent.bottom
+                anchors.top: videoState.irInset ? parent.top : undefined
                 anchors.left: parent.left
-                anchors.bottomMargin: root.currentMode === "PIP" ? 0 : (62 + (osdBottomLeft.visible ? (osdBottomLeft.height + 6) : 0))
-                anchors.topMargin: root.currentMode === "PIP" ? 6 : 0
-                anchors.leftMargin: root.currentMode === "PIP" ? 6 : CompanyTheme.spacingMd
+                anchors.bottomMargin: videoState.irInset ? 0 : (62 + (osdBottomLeft.visible ? (osdBottomLeft.height + 6) : 0))
+                anchors.topMargin: videoState.irInset ? 6 : 0
+                anchors.leftMargin: videoState.irInset ? 6 : CompanyTheme.spacingMd
                 z: 10
-                height: root.currentMode === "PIP" ? 20 : 22
+                height: videoState.irInset ? 20 : 22
                 radius: CompanyTheme.radiusSm
                 color: CompanyTheme.bgOverlayDark
                 border.color: CompanyTheme.borderCard
                 border.width: 1
-                implicitWidth: thermalBadgeLayout.implicitWidth + (root.currentMode === "PIP" ? 8 : CompanyTheme.spacingSm * 2)
+                implicitWidth: thermalBadgeLayout.implicitWidth + (videoState.irInset ? 8 : CompanyTheme.spacingSm * 2)
 
                 RowLayout {
                     id: thermalBadgeLayout
@@ -840,8 +855,8 @@ Item {
                     spacing: 5
 
                     Rectangle {
-                        width: root.currentMode === "PIP" ? 5 : 6
-                        height: root.currentMode === "PIP" ? 5 : 6
+                        width: videoState.irInset ? 5 : 6
+                        height: videoState.irInset ? 5 : 6
                         radius: 3
                         color: root._isThermalActive ? CompanyTheme.success : CompanyTheme.warning
                     }
@@ -849,7 +864,7 @@ Item {
                     Text {
                         text: qsTr("THERMAL IR")
                         color: CompanyTheme.accent
-                        font.pointSize: root.currentMode === "PIP" ? 7.5 : CompanyTheme.fontTiny
+                        font.pointSize: videoState.irInset ? 7.5 : CompanyTheme.fontTiny
                         font.bold: true
                         font.letterSpacing: 0.5
                     }
@@ -1112,12 +1127,12 @@ Item {
                         width: 6
                         height: 6
                         radius: 3
-                        color: (root._isRgbActive || root._isThermalActive) ? CompanyTheme.success : CompanyTheme.warning
+                        color: videoState.allDisplayedActive ? CompanyTheme.success : CompanyTheme.warning
                     }
 
                     Text {
-                        text: (root._isRgbActive || root._isThermalActive) ? "DECODING" : "STANDBY"
-                        color: (root._isRgbActive || root._isThermalActive) ? CompanyTheme.success : CompanyTheme.warning
+                        text: videoState.statusText
+                        color: videoState.allDisplayedActive ? CompanyTheme.success : CompanyTheme.warning
                         font.pointSize: CompanyTheme.fontTiny
                         font.bold: true
                         font.family: "Monospace"
@@ -1383,7 +1398,7 @@ Item {
                 RowLayout {
                     spacing: 10
                     Text {
-                        visible: root.currentMode !== "THERMAL_ONLY" && root.currentMode !== "THERMAL_CAMERA"
+                        visible: videoState.showEo
                         text: "RGB HFOV: " + CompanyTelemetry.rgbHfovStr
                         color: CompanyTheme.primary
                         font.pointSize: CompanyTheme.fontTiny
@@ -1397,7 +1412,7 @@ Item {
                         font.pointSize: CompanyTheme.fontTiny
                     }
                     Text {
-                        visible: root.currentMode === "THERMAL_ONLY" || root.currentMode === "THERMAL_CAMERA" || root.currentMode === "SIDE_BY_SIDE" || root.currentMode === "PIP"
+                        visible: videoState.showIr
                         text: "IR HFOV: " + CompanyTelemetry.thermalHfovStr
                         color: CompanyTheme.accent
                         font.pointSize: CompanyTheme.fontTiny
@@ -2400,21 +2415,14 @@ Item {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            root.currentMode = modeBtn.modelData.id
-                            var vs = QGroundControl.settingsManager.videoSettings
+                            videoState.selectMode(modeBtn.modelData.id)
                             if (modeBtn.modelData.id === "EO_CAMERA" || modeBtn.modelData.id === "RGB_ONLY") {
-                                if (root._netSettings) root._netSettings.selectedCameraFeed = "EO"
-                                if (vs) vs.rtspUrl.rawValue = (root._netSettings ? root._netSettings.eoVideoUrl : "rtsp://192.168.168.119:554/live/ch0")
                                 toastText.text = qsTr("NORMAL / EO CAMERA SELECTED")
                                 toastAnim.restart()
                             } else if (modeBtn.modelData.id === "IR_CAMERA") {
-                                if (root._netSettings) root._netSettings.selectedCameraFeed = "IR"
-                                if (vs) vs.rtspUrl.rawValue = (root._netSettings ? root._netSettings.irVideoUrl : "rtsp://192.168.168.119:554/live/ch1")
                                 toastText.text = qsTr("IR CAMERA (NIGHT VISION) SELECTED")
                                 toastAnim.restart()
                             } else if (modeBtn.modelData.id === "THERMAL_CAMERA" || modeBtn.modelData.id === "THERMAL_ONLY") {
-                                if (root._netSettings) root._netSettings.selectedCameraFeed = "THERMAL"
-                                if (vs) vs.rtspUrl.rawValue = (root._netSettings ? root._netSettings.thermalVideoUrl : "rtsp://192.168.168.119:8554/thermal")
                                 toastText.text = qsTr("THERMAL CAMERA SELECTED")
                                 toastAnim.restart()
                             } else if (modeBtn.modelData.id === "SIDE_BY_SIDE") {
@@ -2423,10 +2431,6 @@ Item {
                             } else if (modeBtn.modelData.id === "PIP") {
                                 toastText.text = qsTr("PICTURE-IN-PICTURE (PIP) ACTIVE")
                                 toastAnim.restart()
-                            }
-                            if (vs && vs.streamEnabled && vs.streamEnabled.rawValue) {
-                                QGroundControl.videoManager.stopVideo()
-                                QGroundControl.videoManager.startVideo()
                             }
                         }
                     }
@@ -2437,6 +2441,14 @@ Item {
                 width: 1
                 Layout.fillHeight: true
                 color: CompanyTheme.borderCard
+            }
+
+            QGCButton {
+                objectName: "swapPipSensors"
+                visible: videoState.externalSources && root.currentMode === "PIP"
+                Layout.fillHeight: true
+                text: qsTr("SWAP EO / IR")
+                onClicked: videoState.selectSensor(!videoState.irIsPipPrimary)
             }
 
             Rectangle {
@@ -2456,7 +2468,7 @@ Item {
                         width: 6
                         height: 6
                         radius: 3
-                        color: root._isRgbActive ? (root.isStreamStalled ? CompanyTheme.warning : CompanyTheme.success) : (QGroundControl.videoManager.hasVideo ? CompanyTheme.warning : CompanyTheme.danger)
+                        color: videoState.allDisplayedActive ? CompanyTheme.success : (videoState.selectedConfigured ? CompanyTheme.warning : CompanyTheme.danger)
                     }
 
                     Text {
@@ -2484,7 +2496,9 @@ Item {
                 }
 
                 ToolTip.visible: streamMouseArea.containsMouse
-                ToolTip.text: root.isStreamStalled ? qsTr("Stream Stalled - Click to Reconnect") : (root._isRgbActive ? qsTr("Stream Active") : qsTr("Stream Offline"))
+                ToolTip.text: videoState.externalSources ? qsTr("Independent EO / IR stream status")
+                              : root.isStreamStalled ? qsTr("Stream Stalled - Click to Reconnect")
+                              : videoState.selectedActive ? qsTr("Stream Active") : qsTr("Stream Offline")
                 ToolTip.delay: 300
             }
         }
@@ -2522,14 +2536,26 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 StatusBadge {
-                    text: root._isRgbActive ? qsTr("LIVE") : (QGroundControl.videoManager.hasVideo ? qsTr("CONNECTING") : qsTr("OFFLINE"))
-                    badgeColor: root._isRgbActive ? CompanyTheme.success : (QGroundControl.videoManager.hasVideo ? CompanyTheme.warning : CompanyTheme.danger)
+                    text: videoState.allDisplayedActive ? qsTr("LIVE") : (videoState.selectedConfigured ? videoState.statusText : qsTr("OFFLINE"))
+                    badgeColor: videoState.allDisplayedActive ? CompanyTheme.success : (videoState.selectedConfigured ? CompanyTheme.warning : CompanyTheme.danger)
                 }
             }
 
             Rectangle { Layout.fillWidth: true; height: 1; color: CompanyTheme.borderCard }
 
             Text {
+                Layout.fillWidth: true
+                visible: videoState.externalSources
+                text: qsTr("EO: %1\nIR: %2\nStreams recover automatically. Select a camera mode to change the displayed feed.")
+                    .arg(QGroundControl.videoManager.externalPrimaryVideoUri || qsTr("Unavailable"))
+                    .arg(QGroundControl.videoManager.externalThermalVideoUri || qsTr("Unavailable"))
+                wrapMode: Text.Wrap
+                color: CompanyTheme.textSecondary
+                font.pointSize: CompanyTheme.fontSmall
+            }
+
+            Text {
+                visible: !videoState.externalSources
                 text: qsTr("Protocol / Source")
                 color: CompanyTheme.textSecondary
                 font.pointSize: CompanyTheme.fontTiny
@@ -2538,6 +2564,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
+                visible: !videoState.externalSources
 
                 Repeater {
                     model: [
@@ -2581,7 +2608,7 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
-                visible: QGroundControl.settingsManager.videoSettings.videoSource.rawValue === "RTSP Video Stream"
+                visible: !videoState.externalSources && QGroundControl.settingsManager.videoSettings.videoSource.rawValue === "RTSP Video Stream"
 
                 Text { text: qsTr("RTSP Stream URL"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontTiny }
                 Rectangle {
@@ -2735,7 +2762,7 @@ Item {
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 4
-                visible: QGroundControl.settingsManager.videoSettings.videoSource.rawValue !== "RTSP Video Stream"
+                visible: !videoState.externalSources && QGroundControl.settingsManager.videoSettings.videoSource.rawValue !== "RTSP Video Stream"
 
                 Text { text: qsTr("UDP Port (Skydroid G30 / Wireless Video)"); color: CompanyTheme.textSecondary; font.pointSize: CompanyTheme.fontTiny }
                 Rectangle {
@@ -2824,6 +2851,7 @@ Item {
                 height: 32
                 radius: CompanyTheme.radiusSm
                 color: reconnectMouse.containsMouse ? CompanyTheme.djiBlueHover : CompanyTheme.djiBlue
+                visible: !videoState.externalSources
                 border.color: CompanyTheme.djiCyan
                 border.width: 1
                 RowLayout {

@@ -1,16 +1,4 @@
 #include "CustomPlugin.h"
-#include "CompanyCsvLogger.h"
-#include "CompanyDataOutput.h"
-#include "CompanyFlightLogManager.h"
-#include "CompanyNetworkSettings.h"
-#include "CompanyPayloadInterface.h"
-#include "CustomOptions.h"
-#include "QGCLoggingCategory.h"
-#include "QGCMapEngineManager.h"
-#include "QGCPalette.h"
-#include "SettingsManager.h"
-#include "SimulatedPayloadAdapter.h"
-#include "VideoSettings.h"
 
 #include <QtCore/QApplicationStatic>
 #include <QtCore/QCoreApplication>
@@ -19,6 +7,24 @@
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
 #include <QtQuick/QQuickWindow>
+
+#include <memory>
+
+#include "CompanyCsvLogger.h"
+#include "CompanyDataOutput.h"
+#include "CompanyFlightLogManager.h"
+#include "CompanyNetworkSettings.h"
+#include "CompanyPayloadInterface.h"
+#include "CustomOptions.h"
+#include "GremsyPayloadAdapter.h"
+#include "OfflineGremsySdkSession.h"
+#include "QGCLoggingCategory.h"
+#include "QGCMapEngineManager.h"
+#include "QGCPalette.h"
+#include "SettingsManager.h"
+#include "SimulatedPayloadAdapter.h"
+#include "VideoManager.h"
+#include "VideoSettings.h"
 
 QGC_LOGGING_CATEGORY(CustomPluginLog, "Company.CustomPlugin")
 
@@ -29,18 +35,103 @@ QGCCorePlugin *CustomPlugin::instance()
     return _customPluginInstance();
 }
 
-CustomPlugin::CustomPlugin(QObject *parent)
-    : QGCCorePlugin(parent)
-    , _options(new CustomOptions(this, this))
-    , _payloadAdapter(new SimulatedPayloadAdapter(this))
+CustomPlugin::CustomPlugin(QObject* parent)
+    : CustomPlugin(payloadModeFromString(qEnvironmentVariable("IZI_PAYLOAD_MODE")), _offlineStreamsFromEnvironment(),
+                   parent)
+{}
+
+CustomPlugin::CustomPlugin(PayloadMode mode, const QList<PayloadVideoStream>& offlineStreams, QObject* parent)
+    : QGCCorePlugin(parent), _options(new CustomOptions(this, this)), _payloadMode(mode)
 {
+    if (_payloadMode == PayloadMode::GremsyOffline) {
+        _payloadAdapter = new GremsyPayloadAdapter(std::make_unique<OfflineGremsySdkSession>(offlineStreams), this);
+    } else {
+        _payloadAdapter = new SimulatedPayloadAdapter(this);
+    }
     CompanyPayloadInterface::setInstance(_payloadAdapter);
-    qCDebug(CustomPluginLog) << "Company CustomPlugin instantiated with SimulatedPayloadAdapter";
+    qCDebug(CustomPluginLog) << "Payload mode:" << _payloadMode;
 }
 
 CustomPlugin::~CustomPlugin()
 {
+    if (auto* adapter = qobject_cast<GremsyPayloadAdapter*>(_payloadAdapter)) {
+        adapter->stop();
+        if (_payloadVideoManager) {
+            _payloadVideoManager->setExternalVideoSources({}, {});
+        }
+    }
     qCDebug(CustomPluginLog) << "Company CustomPlugin destroyed";
+}
+
+CustomPlugin::PayloadMode CustomPlugin::payloadModeFromString(const QString& mode)
+{
+    return mode.trimmed().compare(QStringLiteral("gremsy-offline"), Qt::CaseInsensitive) == 0
+               ? PayloadMode::GremsyOffline
+               : PayloadMode::Simulation;
+}
+
+QList<PayloadVideoStream> CustomPlugin::_offlineStreamsFromEnvironment()
+{
+    QList<PayloadVideoStream> streams;
+    const auto addStream = [&streams](PayloadVideoStream::Sensor sensor, const QString& id, const char* variable) {
+        const QString uri = qEnvironmentVariable(variable).trimmed();
+        if (!uri.isEmpty()) {
+            streams.append(PayloadVideoStream{
+                .sensor = sensor,
+                .transport = PayloadVideoStream::Transport::Rtsp,
+                .source = PayloadVideoStream::Source::Test,
+                .streamId = id,
+                .uri = QUrl(uri, QUrl::StrictMode),
+                .available = true,
+            });
+        }
+    };
+    addStream(PayloadVideoStream::Sensor::EO, QStringLiteral("offline-eo"), "IZI_OFFLINE_EO_URL");
+    addStream(PayloadVideoStream::Sensor::IR, QStringLiteral("offline-ir"), "IZI_OFFLINE_IR_URL");
+    return streams;
+}
+
+void CustomPlugin::_initializePayloadVideo(VideoManager* videoManager)
+{
+    auto* adapter = qobject_cast<GremsyPayloadAdapter*>(_payloadAdapter);
+    if (!adapter || !videoManager || _payloadVideoManager) {
+        return;
+    }
+
+    _payloadVideoManager = videoManager;
+    // Claim the slots before discovery, so missing metadata cannot enable legacy camera URLs.
+    _routePayloadStreams();
+    connect(adapter, &GremsyPayloadAdapter::streamsChanged, this, &CustomPlugin::_routePayloadStreams);
+    connect(qGuiApp, &QCoreApplication::aboutToQuit, adapter, &GremsyPayloadAdapter::stop);
+    adapter->start();
+}
+
+void CustomPlugin::_routePayloadStreams()
+{
+    const auto* adapter = qobject_cast<GremsyPayloadAdapter*>(_payloadAdapter);
+    if (!adapter || !_payloadVideoManager) {
+        return;
+    }
+
+    QString primaryUri;
+    QString thermalUri;
+    int primaryCount = 0;
+    int thermalCount = 0;
+    for (const auto& stream : adapter->streams()) {
+        if (!stream.isUsable()) {
+            continue;
+        }
+        if (stream.sensor == PayloadVideoStream::Sensor::EO) {
+            primaryUri = stream.uri.toString();
+            ++primaryCount;
+        } else if (stream.sensor == PayloadVideoStream::Sensor::IR) {
+            thermalUri = stream.uri.toString();
+            ++thermalCount;
+        }
+    }
+    // Multiple profiles need an explicit selection policy; never choose an arbitrary stream.
+    _payloadVideoManager->setExternalVideoSources(primaryCount == 1 ? primaryUri : QString(),
+                                                  thermalCount == 1 ? thermalUri : QString());
 }
 
 QGCOptions *CustomPlugin::options()
@@ -101,6 +192,7 @@ void CustomPlugin::paletteOverride(const QString &colorName, QGCPalette::Palette
 
 void CustomPlugin::createRootWindow(QQmlApplicationEngine *qmlEngine)
 {
+    _initializePayloadVideo(VideoManager::instance());
     qCDebug(CustomPluginLog) << "Loading Company GCS Main Window QML";
     (void) qmlRegisterUncreatableType<QGCMapEngineManager>("QGroundControl.QGCMapEngineManager", 1, 0, "QGCMapEngineManager", "Reference only");
     (void) QGCMapEngineManager::instance();

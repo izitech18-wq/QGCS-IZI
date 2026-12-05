@@ -121,6 +121,10 @@ macro(_qgc_discover_macos_sdk)
         )
     endif()
 
+    # -------------------------------------------------------------------------
+    # GStreamer package configuration
+    # -------------------------------------------------------------------------
+
     if(GStreamer_USE_FRAMEWORK)
         gstreamer_apply_pkgconfig_env(
             MODE SDK
@@ -129,10 +133,27 @@ macro(_qgc_discover_macos_sdk)
         )
     else()
         _qgc_find_apple_pkg_config(PKG_CONFIG_EXECUTABLE)
+
+        # Homebrew distributes GStreamer dependencies across separate
+        # installation directories. Preserve system package discovery
+        # so GLib, GObject, ORC and other dependencies remain accessible.
+        #
+        # Standalone and automatically downloaded SDK installations
+        # continue to use isolated SDK package discovery.
+
+        if(GStreamer_ROOT_DIR MATCHES "^(/opt/homebrew|/usr/local)/(opt/gstreamer|Cellar/gstreamer)(/|$)")
+            message(STATUS "GStreamer: Using Homebrew dependency discovery")
+            set(_gst_pkgconfig_mode SYSTEM_AUGMENT)
+        else()
+            set(_gst_pkgconfig_mode SDK)
+        endif()
+
         gstreamer_apply_pkgconfig_env(
-            MODE SDK
+            MODE ${_gst_pkgconfig_mode}
             LIBDIR "${GSTREAMER_LIB_PATH}/pkgconfig" "${GSTREAMER_PLUGIN_PATH}/pkgconfig"
         )
+
+        unset(_gst_pkgconfig_mode)
     endif()
 endmacro()
 

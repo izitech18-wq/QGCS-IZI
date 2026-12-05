@@ -141,6 +141,23 @@ just test "Slow" "Network"             # override via positional args (labels, e
 | `just docs`   | Build the VitePress documentation site (`npm run docs:build`)                   |
 | `just docker` | Build inside the Ubuntu Docker container (`deploy/docker/run-docker.sh ubuntu`) |
 
+On macOS, `just run` removes `DYLD_LIBRARY_PATH` from the application environment.
+A global Homebrew library override can replace Apple's ImageIO PNG library with
+Homebrew's `libpng`, causing SIGBUS when Qt renders color emoji. Use the binary's
+configured library paths; use `GST_PLUGIN_PATH` for GStreamer plugin discovery.
+Changing the environment inside the application is too late to fix dyld resolution.
+
+For the `macOS-debug` build, start Gremsy offline without stream URLs using:
+
+```bash
+rtk proxy env -u DYLD_LIBRARY_PATH -u IZI_OFFLINE_EO_URL -u IZI_OFFLINE_IR_URL \
+  IZI_PAYLOAD_MODE=gremsy-offline \
+  build/macOS-debug/Debug/QGroundControl.app/Contents/MacOS/QGroundControl
+```
+
+Leave `IZI_PAYLOAD_MODE` unset for the default simulated payload. Close the previous
+application instance before switching modes.
+
 ### Utilities
 
 | Recipe                 | Description                                                                          |
